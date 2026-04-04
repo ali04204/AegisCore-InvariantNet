@@ -14,7 +14,8 @@ def generate_launch_description():
             package='aegiscore_stage0',
             executable='attacker_node',
             name='attacker_node',
-            output='screen'
+            output='screen',
+            parameters=[{'mode': 'spike'}]
         ),
         Node(
             package='aegiscore_stage0',
