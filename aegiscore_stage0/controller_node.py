@@ -1,33 +1,64 @@
+#!/usr/bin/env python3
+
+import json
+import time
+
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist
+from std_msgs.msg import String
+
+from .constants import REQUIRED_SCOPE, DEFAULT_TTL_MS
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 class ControllerNode(Node):
     def __init__(self):
-        super().__init__('controller_node')
-        self.publisher_ = self.create_publisher(Twist, '/cmd_candidate', 10)
-        self.timer = self.create_timer(1.0, self.publish_command)
-        self.get_logger().info('controller_node started')
+        super().__init__("controller_node")
 
-    def publish_command(self):
-        msg = Twist()
-        msg.linear.x = 0.20
-        msg.angular.z = 0.10
-        self.publisher_.publish(msg)
-        self.get_logger().info(
-            f'Published candidate command: v={msg.linear.x:.2f}, w={msg.angular.z:.2f}'
-        )
+        self.pub = self.create_publisher(String, "/cmd_candidate", 10)
+        self.nonce = 0
+        self.pass_id = "lease_controller_1"
+
+        self.timer = self.create_timer(0.5, self.publish_candidate)
+        self.get_logger().info("Controller node started. Publishing valid leased commands...")
+
+    def publish_candidate(self) -> None:
+        now = now_ms()
+        self.nonce += 1
+
+        envelope = {
+            "pass_id": self.pass_id,
+            "controller_id": "controller_node",
+            "scope": REQUIRED_SCOPE,
+            "issued_at_ms": now,
+            "expires_at_ms": now + DEFAULT_TTL_MS,
+            "nonce": self.nonce,
+            "alg_id": "NONE",
+            "constraints_profile": "default",
+            "cmd": {
+                "v": 0.2,
+                "w": 0.1
+            }
+        }
+
+        msg = String()
+        msg.data = json.dumps(envelope)
+        self.pub.publish(msg)
+        self.get_logger().info(f"Published nonce={self.nonce}")
 
 
-def main(args=None):
+def main(args=None) -> None:
     rclpy.init(args=args)
     node = ControllerNode()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
-

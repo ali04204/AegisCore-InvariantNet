@@ -1,27 +1,23 @@
-CORE_OUTCOMES = [
-    "ALLOW",
-    "CLAMP",
-    "HOLD_LAST_SAFE",
-    "SAFE_STOP",
-]
+REQUIRED_SCOPE = "CMD_VEL"
+DEFAULT_TTL_MS = 800
 
-AUTH_FAILURES = [
-    "AUTH_FAIL",
-    "PASS_MISSING",
-    "PASS_EXPIRED",
-    "NONCE_REPLAY",
-    "SCOPE_FAIL",
-]
+ALLOW = "ALLOW"
+SAFE_STOP = "SAFE_STOP"
 
-TIMING_FAILURES = [
-    "MSG_AGE_EXCEEDED",
-    "TIMING_INCOHERENT",
-    "TIMING_ESCALATED",
-]
+AUTH_FAIL = "AUTH_FAIL"
+PASS_MISSING = "PASS_MISSING"
+PASS_EXPIRED = "PASS_EXPIRED"
+NONCE_REPLAY = "NONCE_REPLAY"
+SCOPE_FAIL = "SCOPE_FAIL"
 
-SAFETY_FAILURES = [
-    "ROLLING_MEAN_EXCEEDED",
-    "INV1_VIOLATED",
-    "INV2_VIOLATED",
-    "INV3_VIOLATED",
+REQUIRED_ENVELOPE_FIELDS = [
+    "pass_id",
+    "controller_id",
+    "scope",
+    "issued_at_ms",
+    "expires_at_ms",
+    "nonce",
+    "alg_id",
+    "constraints_profile",
+    "cmd",
 ]

@@ -1,89 +1,149 @@
+#!/usr/bin/env python3
+
+import json
+import time
+
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 
+from .constants import (
+    REQUIRED_SCOPE,
+    ALLOW,
+    SAFE_STOP,
+    AUTH_FAIL,
+    PASS_MISSING,
+    PASS_EXPIRED,
+    NONCE_REPLAY,
+    SCOPE_FAIL,
+    REQUIRED_ENVELOPE_FIELDS,
+)
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
 
 class AegisGateNode(Node):
     def __init__(self):
-        super().__init__('aegis_gate_node')
+        super().__init__("aegis_gate_node")
 
-        # Stage 0 placeholder safety bounds
-        # Normal controller command is 0.20, 0.10
-        # Spoofed attacker command is 1.50, 1.20
-        self.max_linear_x = 0.50
-        self.max_angular_z = 0.50
+        self.last_nonce_by_authority = {}
 
         self.cmd_sub = self.create_subscription(
-            Twist,
-            '/cmd_candidate',
-            self.cmd_callback,
-            10
+            String,
+            "/cmd_candidate",
+            self.on_candidate,
+            10,
         )
 
-        self.safe_pub = self.create_publisher(Twist, '/cmd_safe', 10)
-        self.event_pub = self.create_publisher(String, '/gate_events', 10)
+        self.cmd_safe_pub = self.create_publisher(Twist, "/cmd_safe", 10)
+        self.gate_events_pub = self.create_publisher(String, "/gate_events", 10)
 
-        self.get_logger().info('aegis_gate_node started')
+        self.get_logger().info("Aegis gate started. Waiting for candidate commands...")
 
-    def cmd_callback(self, msg: Twist):
-        safe_msg = Twist()
+    def publish_safe_stop(
+        self,
+        reason: str,
+        raw_v: float = 0.0,
+        raw_w: float = 0.0,
+        controller_id: str = "NA",
+        pass_id: str = "NA",
+        nonce: int = -1,
+    ) -> None:
+        safe = Twist()
+        self.cmd_safe_pub.publish(safe)
 
-        reasons = []
-
-        if abs(msg.linear.x) > self.max_linear_x:
-            reasons.append('INV1_VIOLATED')
-
-        if abs(msg.angular.z) > self.max_angular_z:
-            reasons.append('INV2_VIOLATED')
-
-        # If any invariant is violated, force SAFE_STOP
-        if reasons:
-            safe_msg.linear.x = 0.0
-            safe_msg.angular.z = 0.0
-            self.safe_pub.publish(safe_msg)
-
-            reason_text = '+'.join(reasons)
-
-            event_msg = String()
-            event_msg.data = (
-                f'SAFE_STOP reason={reason_text} '
-                f'raw_v={msg.linear.x:.2f} raw_w={msg.angular.z:.2f} '
-                f'safe_v={safe_msg.linear.x:.2f} safe_w={safe_msg.angular.z:.2f}'
-            )
-            self.event_pub.publish(event_msg)
-
-            self.get_logger().warn(
-                f'SAFE_STOP {reason_text}: '
-                f'raw_v={msg.linear.x:.2f}, raw_w={msg.angular.z:.2f} -> '
-                f'safe_v={safe_msg.linear.x:.2f}, safe_w={safe_msg.angular.z:.2f}'
-            )
-            return
-
-        # Otherwise allow the command through
-        safe_msg.linear.x = msg.linear.x
-        safe_msg.angular.z = msg.angular.z
-        self.safe_pub.publish(safe_msg)
-
-        event_msg = String()
-        event_msg.data = (
-            f'ALLOW raw_v={msg.linear.x:.2f} raw_w={msg.angular.z:.2f} '
-            f'safe_v={safe_msg.linear.x:.2f} safe_w={safe_msg.angular.z:.2f}'
+        event = String()
+        event.data = (
+            f"{SAFE_STOP} reason={reason} controller={controller_id} "
+            f"pass={pass_id} nonce={nonce} raw_v={raw_v:.2f} raw_w={raw_w:.2f} "
+            f"safe_v=0.00 safe_w=0.00"
         )
-        self.event_pub.publish(event_msg)
+        self.gate_events_pub.publish(event)
+        self.get_logger().warn(event.data)
 
-        self.get_logger().info(
-            f'ALLOW candidate -> safe: v={safe_msg.linear.x:.2f}, w={safe_msg.angular.z:.2f}'
+    def publish_allow(
+        self,
+        v: float,
+        w: float,
+        controller_id: str,
+        pass_id: str,
+        nonce: int,
+    ) -> None:
+        safe = Twist()
+        safe.linear.x = float(v)
+        safe.angular.z = float(w)
+        self.cmd_safe_pub.publish(safe)
+
+        event = String()
+        event.data = (
+            f"{ALLOW} controller={controller_id} pass={pass_id} nonce={nonce} "
+            f"raw_v={v:.2f} raw_w={w:.2f} safe_v={v:.2f} safe_w={w:.2f}"
         )
+        self.gate_events_pub.publish(event)
+        self.get_logger().info(event.data)
 
+    def on_candidate(self, msg: String) -> None:
+        raw_v = 0.0
+        raw_w = 0.0
+        controller_id = "NA"
+        pass_id = "NA"
+        nonce = -1
 
-def main(args=None):
+        try:
+            try:
+                envelope = json.loads(msg.data)
+            except json.JSONDecodeError:
+                self.publish_safe_stop(AUTH_FAIL)
+                return
+
+            missing = [field for field in REQUIRED_ENVELOPE_FIELDS if field not in envelope]
+            if missing:
+                self.publish_safe_stop(PASS_MISSING)
+                return
+
+            controller_id = str(envelope["controller_id"])
+            pass_id = str(envelope["pass_id"])
+            scope = str(envelope["scope"])
+            expires_at_ms = int(envelope["expires_at_ms"])
+            nonce = int(envelope["nonce"])
+
+            cmd = envelope["cmd"]
+            raw_v = float(cmd["v"])
+            raw_w = float(cmd["w"])
+
+            if scope != REQUIRED_SCOPE:
+                self.publish_safe_stop(SCOPE_FAIL, raw_v, raw_w, controller_id, pass_id, nonce)
+                return
+
+            if now_ms() > expires_at_ms:
+                self.publish_safe_stop(PASS_EXPIRED, raw_v, raw_w, controller_id, pass_id, nonce)
+                return
+
+            authority_key = f"{controller_id}:{pass_id}"
+            last_nonce = self.last_nonce_by_authority.get(authority_key, -1)
+            if nonce <= last_nonce:
+                self.publish_safe_stop(NONCE_REPLAY, raw_v, raw_w, controller_id, pass_id, nonce)
+                return
+
+            self.last_nonce_by_authority[authority_key] = nonce
+            self.publish_allow(raw_v, raw_w, controller_id, pass_id, nonce)
+
+        except Exception as exc:
+            self.get_logger().error(f"Gate callback crashed: {repr(exc)}")
+            self.publish_safe_stop(AUTH_FAIL, raw_v, raw_w, controller_id, pass_id, nonce)
+
+def main(args=None) -> None:
     rclpy.init(args=args)
     node = AegisGateNode()
-    rclpy.spin(node)
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(node)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
