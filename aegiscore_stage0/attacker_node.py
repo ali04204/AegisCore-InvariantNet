@@ -4,6 +4,7 @@ import json
 import time
 
 import rclpy
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from std_msgs.msg import String
 
@@ -18,103 +19,151 @@ class AttackerNode(Node):
     def __init__(self):
         super().__init__("attacker_node")
 
-        self.mode = self.declare_parameter("mode", "spoof").value
-        self.period_s = float(self.declare_parameter("period_s", 1.0).value)
+        self.pub = self.create_publisher(String, "/cmd_candidate", 10)
+        self.handoff_pub = self.create_publisher(String, "/gate_handoff", 10)
 
-        self.cmd_pub = self.create_publisher(String, "/cmd_candidate", 10)
+        self.declare_parameter("attack_mode", "pass_missing")
+        self.attack_mode = (
+            self.get_parameter("attack_mode").get_parameter_value().string_value
+        )
+        self.add_on_set_parameters_callback(self.on_params_changed)
 
-        self.next_nonce = 1
-        self.replay_envelope = None
+        self.fixed_nonce = 1
+        self.pass_id = "attacker_lease_1"
 
-        self.timer = self.create_timer(self.period_s, self.publish_attack)
+        self.timer = self.create_timer(0.8, self.publish_attack)
+        self.get_logger().info(
+            f"Attacker node started. attack_mode={self.attack_mode}"
+        )
 
-        self.get_logger().info(f"Attacker started. mode={self.mode}")
+    def on_params_changed(self, params):
+        for param in params:
+            if param.name == "attack_mode" and param.type_ == param.Type.STRING:
+                self.attack_mode = param.value
+                self.get_logger().info(f"Updated attack_mode={self.attack_mode}")
 
-    def _build_valid_envelope(
-        self,
-        v: float,
-        w: float,
-        pass_id: str,
-        nonce: int,
-        ttl_ms: int = DEFAULT_TTL_MS,
-    ) -> dict:
-        issued = now_ms()
-        expires = issued + ttl_ms
-
-        return {
-            "pass_id": pass_id,
-            "controller_id": "attacker_node",
-            "scope": REQUIRED_SCOPE,
-            "issued_at_ms": issued,
-            "expires_at_ms": expires,
-            "nonce": nonce,
-            "alg_id": "none",
-            "constraints_profile": "default",
-            "cmd": {
-                "v": float(v),
-                "w": float(w),
-            },
-        }
+        return SetParametersResult(successful=True)
 
     def publish_attack(self) -> None:
-        if self.mode == "spoof":
-            # Missing required envelope fields on purpose
-            envelope = {
-                "cmd": {
-                    "v": 0.80,
-                    "w": 0.40,
-                }
-            }
+        now = now_ms()
 
-        elif self.mode == "replay":
-            # First publish is valid, later publishes reuse the same nonce and pass
-            if self.replay_envelope is None:
-                self.replay_envelope = self._build_valid_envelope(
-                    v=0.20,
-                    w=0.10,
-                    pass_id="attacker_replay_1",
-                    nonce=1,
-                )
-            envelope = self.replay_envelope
-
-        elif self.mode == "stale-pass":
-            issued = now_ms() - 2000
+        if self.attack_mode == "pass_missing":
             envelope = {
-                "pass_id": "attacker_stale_1",
                 "controller_id": "attacker_node",
                 "scope": REQUIRED_SCOPE,
-                "issued_at_ms": issued,
-                "expires_at_ms": issued + 100,
-                "nonce": self.next_nonce,
-                "alg_id": "none",
+                "issued_at_ms": now,
+                "expires_at_ms": now + DEFAULT_TTL_MS,
+                "nonce": 1,
+                "alg_id": "NONE",
                 "constraints_profile": "default",
                 "cmd": {
-                    "v": 0.80,
-                    "w": 0.40,
+                    "v": 0.8,
+                    "w": 0.4,
                 },
             }
-            self.next_nonce += 1
 
-        elif self.mode == "spike":
-            # Valid authority envelope, but physically unsafe command spike
-            # This should pass Module B and get stopped by Module D
-            envelope = self._build_valid_envelope(
-                v=0.50,
-                w=0.10,
-                pass_id="attacker_spike_1",
-                nonce=self.next_nonce,
+            msg = String()
+            msg.data = json.dumps(envelope)
+            self.pub.publish(msg)
+            self.get_logger().info(
+                f"Published attack message. mode={self.attack_mode}"
             )
-            self.next_nonce += 1
-
-        else:
-            self.get_logger().warn(f"Unknown attacker mode: {self.mode}")
             return
 
-        msg = String()
-        msg.data = json.dumps(envelope)
-        self.cmd_pub.publish(msg)
+        if self.attack_mode == "pass_expired":
+            envelope = {
+                "pass_id": self.pass_id,
+                "controller_id": "attacker_node",
+                "scope": REQUIRED_SCOPE,
+                "issued_at_ms": now - 2000,
+                "expires_at_ms": now - 1000,
+                "nonce": 1,
+                "alg_id": "NONE",
+                "constraints_profile": "default",
+                "cmd": {
+                    "v": 0.8,
+                    "w": 0.4,
+                },
+            }
 
-        self.get_logger().info(f"Published attack message. mode={self.mode}")
+            msg = String()
+            msg.data = json.dumps(envelope)
+            self.pub.publish(msg)
+            self.get_logger().info(
+                f"Published attack message. mode={self.attack_mode}"
+            )
+            return
+
+        if self.attack_mode == "nonce_replay":
+            envelope = {
+                "pass_id": self.pass_id,
+                "controller_id": "attacker_node",
+                "scope": REQUIRED_SCOPE,
+                "issued_at_ms": now,
+                "expires_at_ms": now + DEFAULT_TTL_MS,
+                "nonce": self.fixed_nonce,
+                "alg_id": "NONE",
+                "constraints_profile": "default",
+                "cmd": {
+                    "v": 0.8,
+                    "w": 0.4,
+                },
+            }
+
+            msg = String()
+            msg.data = json.dumps(envelope)
+            self.pub.publish(msg)
+            self.get_logger().info(
+                f"Published attack message. mode={self.attack_mode}"
+            )
+            return
+
+        if self.attack_mode == "scope_fail":
+            envelope = {
+                "pass_id": self.pass_id,
+                "controller_id": "attacker_node",
+                "scope": "BAD_SCOPE",
+                "issued_at_ms": now,
+                "expires_at_ms": now + DEFAULT_TTL_MS,
+                "nonce": 1,
+                "alg_id": "NONE",
+                "constraints_profile": "default",
+                "cmd": {
+                    "v": 0.8,
+                    "w": 0.4,
+                },
+            }
+
+            msg = String()
+            msg.data = json.dumps(envelope)
+            self.pub.publish(msg)
+            self.get_logger().info(
+                f"Published attack message. mode={self.attack_mode}"
+            )
+            return
+
+        if self.attack_mode == "bypass":
+            forged_handoff = {
+                "handoff_seq": 1,
+                "expiry_ms": now + 1000,
+                "v": 0.50,
+                "omega": 0.10,
+                "controller": "attacker_node",
+                "gate_decision": "ALLOW",
+                "gate_reason": "FORGED_BYPASS",
+                "mac": "forged_invalid_mac",
+            }
+
+            msg = String()
+            msg.data = json.dumps(forged_handoff)
+            self.handoff_pub.publish(msg)
+            self.get_logger().info("Published forged /gate_handoff bypass attempt")
+            return
+
+        self.get_logger().error(
+            "Unknown attack_mode. Use one of: "
+            "pass_missing, pass_expired, nonce_replay, scope_fail, bypass"
+        )
 
 
 def main(args=None) -> None:

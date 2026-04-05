@@ -22,6 +22,7 @@ class ControllerNode(Node):
         self.nonce = 0
         self.pass_id = "lease_controller_1"
 
+        self.declare_parameter("inject_delay_sec", 0.0)
         self.timer = self.create_timer(0.5, self.publish_candidate)
         self.get_logger().info("Controller node started. Publishing valid leased commands...")
 
@@ -46,8 +47,13 @@ class ControllerNode(Node):
 
         msg = String()
         msg.data = json.dumps(envelope)
+
+        delay_sec = float(self.get_parameter("inject_delay_sec").value)
+        if delay_sec > 0.0:
+            time.sleep(delay_sec)
+
         self.pub.publish(msg)
-        self.get_logger().info(f"Published nonce={self.nonce}")
+        self.get_logger().info(f"Published nonce={self.nonce} delay_sec={delay_sec:.3f}")
 
 
 def main(args=None) -> None:

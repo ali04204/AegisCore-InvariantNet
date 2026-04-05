@@ -12,16 +12,12 @@ def generate_launch_description():
         ),
         Node(
             package='aegiscore_stage0',
-            executable='attacker_node',
-            name='attacker_node',
-            output='screen',
-            parameters=[{'mode': 'spike'}]
-        ),
-        Node(
-            package='aegiscore_stage0',
             executable='aegis_gate_node',
             name='aegis_gate_node',
-            output='screen'
+            output='screen',
+            remappings=[
+                ('/cmd_safe', '/cmd_vel'),
+            ]
         ),
         Node(
             package='aegiscore_stage0',
